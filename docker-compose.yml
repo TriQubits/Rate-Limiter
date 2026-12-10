@@ -1,14 +1,12 @@
 # Redis for running the library or a sample app locally:
 #   docker compose up -d        start
 #   docker compose down         stop
-# (The integration tests do NOT need this: they start their own Redis with Testcontainers.)
 services:
   redis:
     image: redis:7-alpine
     container_name: ratelimiter-redis
     ports:
       - "6379:6379"
-    # No persistence: bucket data is disposable.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

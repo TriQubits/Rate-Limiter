@@ -1,1 +1,2 @@
 in.triqubits.ratelimiter.configs.RateLimiterAutoConfig
+in.triqubits.ratelimiter.configs.RateLimiterRedisAutoConfig

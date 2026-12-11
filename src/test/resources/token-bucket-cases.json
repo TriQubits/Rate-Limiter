@@ -1,0 +1,113 @@
+[
+  {
+    "name": "fresh bucket allows a full burst, then the next call is refused",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0, "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,    "resetAfterMs": 1000 },
+      { "atMs": 0, "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,    "resetAfterMs": 2000 },
+      { "atMs": 0, "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,    "resetAfterMs": 3000 },
+      { "atMs": 0, "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,    "resetAfterMs": 4000 },
+      { "atMs": 0, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 5000 },
+      { "atMs": 0, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 1000, "resetAfterMs": 5000 }
+    ]
+  },
+  {
+    "name": "tokens come back after waiting",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,   "resetAfterMs": 1000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,   "resetAfterMs": 2000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,   "resetAfterMs": 3000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,   "resetAfterMs": 4000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,   "resetAfterMs": 5000 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,   "resetAfterMs": 5000 },
+      { "atMs": 1500, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 500, "resetAfterMs": 4500 }
+    ]
+  },
+  {
+    "name": "a long idle time never fills the bucket past capacity",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0,       "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,    "resetAfterMs": 1000 },
+      { "atMs": 0,       "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,    "resetAfterMs": 2000 },
+      { "atMs": 0,       "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,    "resetAfterMs": 3000 },
+      { "atMs": 0,       "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,    "resetAfterMs": 4000 },
+      { "atMs": 0,       "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 5000 },
+      { "atMs": 1000000, "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,    "resetAfterMs": 1000 },
+      { "atMs": 1000000, "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,    "resetAfterMs": 2000 },
+      { "atMs": 1000000, "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,    "resetAfterMs": 3000 },
+      { "atMs": 1000000, "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,    "resetAfterMs": 4000 },
+      { "atMs": 1000000, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 5000 },
+      { "atMs": 1000000, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 1000, "resetAfterMs": 5000 }
+    ]
+  },
+  {
+    "name": "cost above capacity is refused and never throws",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 10,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0,     "allowed": false, "neverAllowed": true, "remaining": 5, "retryAfterMs": 0, "resetAfterMs": 0 },
+      { "atMs": 60000, "allowed": false, "neverAllowed": true, "remaining": 5, "retryAfterMs": 0, "resetAfterMs": 0 }
+    ]
+  },
+  {
+    "name": "fractional refill of 0.5 tokens per second",
+    "capacity": 5,
+    "refillTokensPerSecond": 0.5,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,    "resetAfterMs": 2000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,    "resetAfterMs": 4000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,    "resetAfterMs": 6000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,    "resetAfterMs": 8000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 10000 },
+      { "atMs": 1000, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 1000, "resetAfterMs": 9000 },
+      { "atMs": 2000, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 10000 }
+    ]
+  },
+  {
+    "name": "a clock going backwards never creates tokens",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,    "resetAfterMs": 1000 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,    "resetAfterMs": 2000 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,    "resetAfterMs": 3000 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,    "resetAfterMs": 4000 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,    "resetAfterMs": 5000 },
+      { "atMs": 500,  "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 1000, "resetAfterMs": 5000 },
+      { "atMs": 1000, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 1000, "resetAfterMs": 5000 },
+      { "atMs": 1500, "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 500,  "resetAfterMs": 4500 }
+    ]
+  },
+  {
+    "name": "a rejected call keeps the tokens it had already earned",
+    "capacity": 5,
+    "refillTokensPerSecond": 1.0,
+    "cost": 1,
+    "startMs": 0,
+    "steps": [
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 4, "retryAfterMs": 0,   "resetAfterMs": 1000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 3, "retryAfterMs": 0,   "resetAfterMs": 2000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 2, "retryAfterMs": 0,   "resetAfterMs": 3000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 1, "retryAfterMs": 0,   "resetAfterMs": 4000 },
+      { "atMs": 0,    "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,   "resetAfterMs": 5000 },
+      { "atMs": 400,  "allowed": false, "neverAllowed": false, "remaining": 0, "retryAfterMs": 600, "resetAfterMs": 4600 },
+      { "atMs": 1000, "allowed": true,  "neverAllowed": false, "remaining": 0, "retryAfterMs": 0,   "resetAfterMs": 5000 }
+    ]
+  }
+]

@@ -4,10 +4,15 @@ import in.triqubits.ratelimiter.configs.redisConfig.RateLimiterRedisAutoConfig;
 import in.triqubits.ratelimiter.configs.redisConfig.RateLimiterRedisProperties;
 import in.triqubits.ratelimiter.store.RedisStateStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -25,12 +30,15 @@ class RateLimiterRedisAutoConfigTest {
     }
 
     @Test
-    void createsStoreWhenEnabledAndTemplatePresent() {
+    void createsStoreAndRegistersConfiguredScripts(@TempDir Path tempDir) throws IOException {
+        Path scriptFile = tempDir.resolve("fixed-window.lua");
+        Files.writeString(scriptFile, "return {1, 1}");
+
         contextRunner
                 .withPropertyValues(
                         "ratelimiter.redis.enabled=true",
                         "ratelimiter.redis.key-prefix=custom-rl",
-                        "ratelimiter.redis.max-cached-scripts=64")
+                        "ratelimiter.redis.scripts.fixed-window=file:" + scriptFile.toAbsolutePath())
                 .withBean(StringRedisTemplate.class, () -> {
                     StringRedisTemplate template = new StringRedisTemplate();
                     template.setConnectionFactory(mock(RedisConnectionFactory.class));
@@ -40,7 +48,10 @@ class RateLimiterRedisAutoConfigTest {
                     assertThat(context).hasSingleBean(RedisStateStore.class);
                     RateLimiterRedisProperties props = context.getBean(RateLimiterRedisProperties.class);
                     assertThat(props.getKeyPrefix()).isEqualTo("custom-rl");
-                    assertThat(props.getMaxCachedScripts()).isEqualTo(64);
+
+                    RedisStateStore store = context.getBean(RedisStateStore.class);
+                    assertThat(store.hasScript("fixed-window")).isTrue();
+                    assertThat(store.hasScript("token-bucket")).isFalse();
                 });
     }
 

@@ -9,11 +9,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.io.ResourceLoader;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
- * Creates the {@link RedisStateStore} when {@code ratelimiter.redis.enabled=true},
- * reusing the {@link StringRedisTemplate} provided by the host application.
+ * Configures {@link RedisStateStore} and registers algorithm Lua scripts from
+ * {@code ratelimiter.redis.scripts} when enabled.
  */
 @AutoConfiguration(
         after = RateLimiterAutoConfig.class,
@@ -31,10 +32,11 @@ public class RateLimiterRedisAutoConfig {
     @ConditionalOnMissingBean
     public RedisStateStore redisStateStore(
             StringRedisTemplate redisTemplate,
-            RateLimiterRedisProperties properties) {
-        return new RedisStateStore(
-                redisTemplate,
-                properties.getKeyPrefix(),
-                properties.getMaxCachedScripts());
+            RateLimiterRedisProperties properties,
+            ResourceLoader resourceLoader) {
+        RedisStateStore store = new RedisStateStore(redisTemplate, properties.getKeyPrefix());
+        properties.getScripts().forEach((algorithm, location) ->
+                store.registerScript(algorithm, resourceLoader.getResource(location)));
+        return store;
     }
 }

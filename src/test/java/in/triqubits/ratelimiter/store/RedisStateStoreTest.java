@@ -5,6 +5,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.connection.DataType;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
@@ -16,24 +18,97 @@ import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.entry;
-import static org.junit.jupiter.api.Assertions.fail;
 
 class RedisStateStoreTest {
 
     private static final GenericContainer<?> REDIS =
             new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379);
 
-    private static final Duration ONE_MINUTE = Duration.ofSeconds(60);
+    private static final String FIXED_WINDOW_LUA = """
+            local limit = tonumber(ARGV[1])
+            local windowMs = tonumber(ARGV[2])
+            local count = redis.call('INCR', KEYS[1])
+            if count == 1 then
+              redis.call('PEXPIRE', KEYS[1], windowMs)
+            end
+            if count <= limit then
+              return {1, limit - count}
+            end
+            return {0, 0}
+            """;
+
+    private static final String TOKEN_BUCKET_LUA = """
+            local capacity = tonumber(ARGV[1])
+            local refillRatePerSec = tonumber(ARGV[2])
+            local nowMs = tonumber(ARGV[3])
+            local requested = tonumber(ARGV[4])
+            local ttlMs = tonumber(ARGV[5])
+
+            local state = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+            local tokens = tonumber(state[1])
+            local lastTs = tonumber(state[2])
+
+            if tokens == nil then
+              tokens = capacity
+              lastTs = nowMs
+            else
+              local elapsedSec = math.max(0, (nowMs - lastTs) / 1000.0)
+              tokens = math.min(capacity, tokens + elapsedSec * refillRatePerSec)
+              lastTs = nowMs
+            end
+
+            local allowed = 0
+            if tokens >= requested then
+              tokens = tokens - requested
+              allowed = 1
+            end
+
+            redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'ts', tostring(lastTs))
+            redis.call('PEXPIRE', KEYS[1], ttlMs)
+            return {allowed, math.floor(tokens)}
+            """;
+
+    private static final String SLIDING_WINDOW_LOG_LUA = """
+            local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - window)
+            local count = redis.call('ZCARD', KEYS[1])
+            if count < limit then
+              redis.call('ZADD', KEYS[1], now, ARGV[4])
+              redis.call('PEXPIRE', KEYS[1], window)
+              return {1, count + 1}
+            end
+            return {0, count}
+            """;
+
+    private static final String LEAKY_BUCKET_LUA = """
+            local capacity = tonumber(ARGV[1])
+            local leakPerSec = tonumber(ARGV[2])
+            local nowMs = tonumber(ARGV[3])
+            local ttlMs = tonumber(ARGV[4])
+
+            local state = redis.call('HMGET', KEYS[1], 'level', 'ts')
+            local level = tonumber(state[1]) or 0
+            local lastTs = tonumber(state[2]) or nowMs
+
+            local elapsedSec = math.max(0, (nowMs - lastTs) / 1000.0)
+            level = math.max(0, level - elapsedSec * leakPerSec)
+
+            local allowed = 0
+            if level + 1 <= capacity then
+              level = level + 1
+              allowed = 1
+            end
+
+            redis.call('HSET', KEYS[1], 'level', tostring(level), 'ts', tostring(nowMs))
+            redis.call('PEXPIRE', KEYS[1], ttlMs)
+            return {allowed, math.floor(capacity - level)}
+            """;
 
     private LettuceConnectionFactory connectionFactory;
     private StringRedisTemplate raw;
@@ -76,122 +151,86 @@ class RedisStateStoreTest {
     @Test
     void rejectsInvalidInputsBeforeCallingRedis() {
         assertThatThrownBy(() -> new RedisStateStore(raw, "  ")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new RedisStateStore(raw, "rl", 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> store.read(" ")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> store.create("alice", Map.of(), ONE_MINUTE)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> store.create("alice", Map.of("tokens", "1"), Duration.ZERO))
+        assertThatThrownBy(() -> store.registerScript(" ", "return {1}")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.registerScript("fixed-window", " ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.registerScript("missing", new ClassPathResource("does-not-exist.lua")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.execute("unregistered-algo", "alice", "1"))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        Map<String, String> nullValued = new HashMap<>();
-        nullValued.put("tokens", null);
-        assertThatThrownBy(() -> store.create("alice", nullValued, ONE_MINUTE))
-                .isInstanceOf(IllegalArgumentException.class);
-
-        assertThatThrownBy(() -> store.runScript("return {1}", "alice", new String[] {null}))
+        store.registerScript("noop", "return {1}");
+        assertThatThrownBy(() -> store.execute("noop", " ", "1")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.execute("noop", List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.execute("noop", "alice", new String[] {null}))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void respectsConfiguredScriptCacheLimit() {
-        RedisStateStore tinyCacheStore = new RedisStateStore(raw, "rl", 1);
-        assertThat(tinyCacheStore.runScript("return {tonumber(ARGV[1])}", "k1", "10")).containsExactly(10L);
-        assertThat(tinyCacheStore.runScript("return {tonumber(ARGV[1]) + 1}", "k2", "20")).containsExactly(21L);
+    void executesRegisteredFixedWindowLuaScriptInRedis() {
+        store.registerScript("fixed-window", FIXED_WINDOW_LUA);
+
+        assertThat(store.hasScript("fixed-window")).isTrue();
+        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(1L, 1L);
+        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(1L, 0L);
+        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(0L, 0L);
+        assertThat(raw.opsForValue().get("rl:fixed-window:alice")).isEqualTo("3");
     }
 
     @Test
-    void createStoresAHashAndReadReturnsIt() {
-        Map<String, String> state = Map.of("tokens", "7.5", "ts", "1765112345678");
+    void executesRegisteredTokenBucketLuaScriptInRedis() {
+        store.registerScript("token-bucket", TOKEN_BUCKET_LUA);
 
-        assertThat(store.create("token-bucket:alice", state, ONE_MINUTE)).isTrue();
-        assertThat(store.read("token-bucket:alice")).contains(state);
+        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+                .containsExactly(1L, 1L);
+        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+                .containsExactly(1L, 0L);
+        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+                .containsExactly(0L, 0L);
+        assertThat(store.execute("token-bucket", "alice", "2", "1", "11000", "1", "60000"))
+                .containsExactly(1L, 0L);
         assertThat(raw.type("rl:token-bucket:alice")).isEqualTo(DataType.HASH);
-        assertThat(raw.opsForHash().entries("rl:token-bucket:alice"))
-                .containsOnly(entry("tokens", "7.5"), entry("ts", "1765112345678"));
     }
 
     @Test
-    void readOfAMissingKeyIsEmpty() {
-        assertThat(store.read("token-bucket:nobody")).isEmpty();
+    void executesRegisteredSlidingWindowLogAndLeakyBucketScriptsWithoutKeyCollision() {
+        store.registerScript("sliding-window-log", SLIDING_WINDOW_LOG_LUA);
+        store.registerScript("leaky-bucket", LEAKY_BUCKET_LUA);
+
+        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-1"))
+                .containsExactly(1L, 1L);
+        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-2"))
+                .containsExactly(1L, 2L);
+        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-3"))
+                .containsExactly(0L, 2L);
+
+        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+                .containsExactly(1L, 1L);
+        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+                .containsExactly(1L, 0L);
+        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+                .containsExactly(0L, 0L);
+
+        assertThat(raw.type("rl:sliding-window-log:alice")).isEqualTo(DataType.ZSET);
+        assertThat(raw.type("rl:leaky-bucket:alice")).isEqualTo(DataType.HASH);
     }
 
     @Test
-    void createDoesNotOverwriteAnExistingKey() {
-        store.create("token-bucket:alice", Map.of("tokens", "10", "ts", "1"), ONE_MINUTE);
-
-        assertThat(store.create("token-bucket:alice", Map.of("tokens", "0", "ts", "2"), ONE_MINUTE)).isFalse();
-        assertThat(store.read("token-bucket:alice")).contains(Map.of("tokens", "10", "ts", "1"));
-    }
-
-    @Test
-    void updateReplacesTheWholeStateWithNoLeftoverFields() {
-        store.create("alice", Map.of("tokens", "10", "ts", "1"), ONE_MINUTE);
-
-        assertThat(store.update("alice", Map.of("level", "3", "ts", "99"), ONE_MINUTE)).isTrue();
-        assertThat(store.read("alice")).contains(Map.of("level", "3", "ts", "99"));
-    }
-
-    @Test
-    void updateOfAMissingKeyCreatesNothing() {
-        assertThat(store.update("nobody", Map.of("tokens", "1", "ts", "1"), ONE_MINUTE)).isFalse();
-        assertThat(raw.hasKey("rl:nobody")).isFalse();
-    }
-
-    @Test
-    void deleteRemovesTheKey() {
-        store.create("alice", Map.of("tokens", "1", "ts", "1"), ONE_MINUTE);
-
-        assertThat(store.delete("alice")).isTrue();
-        assertThat(store.read("alice")).isEmpty();
-        assertThat(store.delete("alice")).isFalse();
-    }
-
-    @Test
-    void aKeyExpiresAfterItsTtl() throws InterruptedException {
-        store.create("alice", Map.of("tokens", "1", "ts", "1"), Duration.ofMillis(300));
-        assertThat(raw.getExpire("rl:alice", TimeUnit.MILLISECONDS)).isPositive();
-        assertThat(store.read("alice")).isPresent();
-
-        awaitTrue(Duration.ofSeconds(5), () -> store.read("alice").isEmpty());
-    }
-
-    @Test
-    void storesTheStateOfEveryAlgorithmShape() {
-        Map<String, Map<String, String>> shapes = new LinkedHashMap<>();
-        shapes.put("token-bucket", Map.of("tokens", "7.5", "ts", "1765112345678"));
-        shapes.put("leaky-bucket", Map.of("level", "2.25", "ts", "1765112345678"));
-        shapes.put("fixed-window", Map.of("count", "4", "window_start", "1765112340000"));
-        shapes.put("sliding-window-counter", Map.of("current", "3", "previous", "8", "window_start", "1765112340000"));
-        shapes.put("gcra", Map.of("tat", "1765112349999"));
-
-        shapes.forEach((algorithm, state) -> {
-            String key = algorithm + ":alice";
-            assertThat(store.create(key, state, ONE_MINUTE)).as(algorithm).isTrue();
-            assertThat(store.read(key)).as(algorithm).contains(state);
-            assertThat(store.delete(key)).as(algorithm).isTrue();
-        });
-    }
-
-    @Test
-    void runsAnAlgorithmsOwnScriptEvenWhenItDoesNotFitAHash() {
-        String slidingWindowLog = """
-                local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-                redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - window)
-                local count = redis.call('ZCARD', KEYS[1])
-                if count < limit then
-                  redis.call('ZADD', KEYS[1], now, ARGV[4])
-                  redis.call('PEXPIRE', KEYS[1], window)
-                  return {1, count + 1}
-                end
-                return {0, count}
+    void registersLuaScriptFromResourceAndSupportsMultiKeyExecution() {
+        String dualKeyScript = """
+                local a = redis.call('INCR', KEYS[1])
+                local b = redis.call('INCR', KEYS[2])
+                return {a, b}
                 """;
-        String key = "sliding-window-log:alice";
+        store.registerScript(
+                "dual-counter",
+                new ByteArrayResource(dualKeyScript.getBytes(StandardCharsets.UTF_8)));
 
-        assertThat(store.runScript(slidingWindowLog, key, "10000", "1000", "2", "a")).containsExactly(1L, 1L);
-        assertThat(store.runScript(slidingWindowLog, key, "10000", "1000", "2", "b")).containsExactly(1L, 2L);
-        assertThat(store.runScript(slidingWindowLog, key, "10000", "1000", "2", "c")).containsExactly(0L, 2L);
-        assertThat(store.runScript(slidingWindowLog, key, "11001", "1000", "2", "d")).containsExactly(1L, 1L);
-
-        assertThat(raw.type("rl:" + key)).isEqualTo(DataType.ZSET);
+        assertThat(store.execute("dual-counter", List.of("alice:curr", "alice:prev")))
+                .containsExactly(1L, 1L);
+        assertThat(store.execute("dual-counter", List.of("alice:curr", "alice:prev")))
+                .containsExactly(2L, 2L);
+        assertThat(store.unregisterScript("dual-counter")).isTrue();
+        assertThat(store.hasScript("dual-counter")).isFalse();
     }
 
     @Test
@@ -209,23 +248,14 @@ class RedisStateStoreTest {
         brokenFactory.afterPropertiesSet();
         try {
             RedisStateStore broken = new RedisStateStore(new StringRedisTemplate(brokenFactory), "rl");
+            broken.registerScript("fixed-window", FIXED_WINDOW_LUA);
             long startedAt = System.nanoTime();
 
-            assertThatThrownBy(() -> broken.read("alice")).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> broken.execute("fixed-window", "alice", "2", "60000"))
+                    .isInstanceOf(RuntimeException.class);
             assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(5));
         } finally {
             brokenFactory.destroy();
         }
-    }
-
-    private static void awaitTrue(Duration timeout, BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (System.nanoTime() < deadline) {
-            if (condition.getAsBoolean()) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("Condition was not met within " + timeout);
     }
 }

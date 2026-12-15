@@ -103,26 +103,6 @@ public class RedisStateStore {
         return result;
     }
 
-    public List<Long> executeLongs(String algorithmName, String key, String... args) {
-        return toLongList(execute(algorithmName, key, args));
-    }
-
-    public List<Long> executeLongs(String algorithmName, List<String> keys, String... args) {
-        return toLongList(execute(algorithmName, keys, args));
-    }
-
-    private static List<Long> toLongList(List<Object> values) {
-        List<Long> longs = new ArrayList<>(values.size());
-        for (Object value : values) {
-            if (!(value instanceof Number number)) {
-                throw new IllegalStateException("Expected numeric script return value, got: "
-                        + (value == null ? "null" : value.getClass().getName()));
-            }
-            longs.add(number.longValue());
-        }
-        return longs;
-    }
-
     private static RedisScript<List> createListScript(String scriptText) {
         return new DefaultRedisScript<>(scriptText, List.class);
     }

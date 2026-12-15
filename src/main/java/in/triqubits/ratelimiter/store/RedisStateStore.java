@@ -65,11 +65,11 @@ public class RedisStateStore {
         return algorithmScripts.remove(algorithm.trim()) != null;
     }
 
-    public List<Long> execute(String algorithm, String key, String... args) {
+    public List<Object> execute(String algorithm, String key, String... args) {
         return execute(algorithm, List.of(Objects.requireNonNull(key, "key must not be null")), args);
     }
 
-    public List<Long> execute(String algorithm, List<String> keys, String... args) {
+    public List<Object> execute(String algorithm, List<String> keys, String... args) {
         String normalizedAlgorithm = validateAlgorithm(algorithm);
         RedisScript<List> redisScript = algorithmScripts.get(normalizedAlgorithm);
         if (redisScript == null) {
@@ -88,12 +88,39 @@ public class RedisStateStore {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
-        // Redis multi-bulk replies arrive as Number subtypes (e.g. Long); normalize to Long.
-        List<Long> result = new ArrayList<>(raw.size());
+
+        // Normalize numeric Lua replies to Long; keep byte[]/String/other values as String/Object.
+        List<Object> result = new ArrayList<>(raw.size());
         for (Object value : raw) {
-            result.add(((Number) value).longValue());
+            if (value instanceof Number number) {
+                result.add(number.longValue());
+            } else if (value instanceof byte[] bytes) {
+                result.add(new String(bytes, StandardCharsets.UTF_8));
+            } else {
+                result.add(value);
+            }
         }
         return result;
+    }
+
+    public List<Long> executeLongs(String algorithm, String key, String... args) {
+        return toLongList(execute(algorithm, key, args));
+    }
+
+    public List<Long> executeLongs(String algorithm, List<String> keys, String... args) {
+        return toLongList(execute(algorithm, keys, args));
+    }
+
+    private static List<Long> toLongList(List<Object> values) {
+        List<Long> longs = new ArrayList<>(values.size());
+        for (Object value : values) {
+            if (!(value instanceof Number number)) {
+                throw new IllegalStateException("Expected numeric script return value, got: "
+                        + (value == null ? "null" : value.getClass().getName()));
+            }
+            longs.add(number.longValue());
+        }
+        return longs;
     }
 
     private static RedisScript<List> createListScript(String scriptText) {

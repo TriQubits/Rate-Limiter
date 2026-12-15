@@ -157,6 +157,8 @@ class RedisStateStoreTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> store.execute("unregistered-algo", "alice", "1"))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> store.executeLongs("unregistered-algo", "alice", "1"))
+                .isInstanceOf(IllegalArgumentException.class);
 
         store.registerScript("noop", "return {1}");
         assertThatThrownBy(() -> store.execute("noop", " ", "1")).isInstanceOf(IllegalArgumentException.class);
@@ -170,9 +172,9 @@ class RedisStateStoreTest {
         store.registerScript("fixed-window", FIXED_WINDOW_LUA);
 
         assertThat(store.hasScript("fixed-window")).isTrue();
-        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(1L, 1L);
-        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(1L, 0L);
-        assertThat(store.execute("fixed-window", "alice", "2", "60000")).containsExactly(0L, 0L);
+        assertThat(store.executeLongs("fixed-window", "alice", "2", "60000")).containsExactly(1L, 1L);
+        assertThat(store.executeLongs("fixed-window", "alice", "2", "60000")).containsExactly(1L, 0L);
+        assertThat(store.executeLongs("fixed-window", "alice", "2", "60000")).containsExactly(0L, 0L);
         assertThat(raw.opsForValue().get("rl:fixed-window:alice")).isEqualTo("3");
     }
 
@@ -180,13 +182,13 @@ class RedisStateStoreTest {
     void executesRegisteredTokenBucketLuaScriptInRedis() {
         store.registerScript("token-bucket", TOKEN_BUCKET_LUA);
 
-        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+        assertThat(store.executeLongs("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
                 .containsExactly(1L, 1L);
-        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+        assertThat(store.executeLongs("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
                 .containsExactly(1L, 0L);
-        assertThat(store.execute("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
+        assertThat(store.executeLongs("token-bucket", "alice", "2", "1", "10000", "1", "60000"))
                 .containsExactly(0L, 0L);
-        assertThat(store.execute("token-bucket", "alice", "2", "1", "11000", "1", "60000"))
+        assertThat(store.executeLongs("token-bucket", "alice", "2", "1", "11000", "1", "60000"))
                 .containsExactly(1L, 0L);
         assertThat(raw.type("rl:token-bucket:alice")).isEqualTo(DataType.HASH);
     }
@@ -196,22 +198,40 @@ class RedisStateStoreTest {
         store.registerScript("sliding-window-log", SLIDING_WINDOW_LOG_LUA);
         store.registerScript("leaky-bucket", LEAKY_BUCKET_LUA);
 
-        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-1"))
+        assertThat(store.executeLongs("sliding-window-log", "alice", "10000", "1000", "2", "req-1"))
                 .containsExactly(1L, 1L);
-        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-2"))
+        assertThat(store.executeLongs("sliding-window-log", "alice", "10000", "1000", "2", "req-2"))
                 .containsExactly(1L, 2L);
-        assertThat(store.execute("sliding-window-log", "alice", "10000", "1000", "2", "req-3"))
+        assertThat(store.executeLongs("sliding-window-log", "alice", "10000", "1000", "2", "req-3"))
                 .containsExactly(0L, 2L);
 
-        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+        assertThat(store.executeLongs("leaky-bucket", "alice", "2", "1", "10000", "60000"))
                 .containsExactly(1L, 1L);
-        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+        assertThat(store.executeLongs("leaky-bucket", "alice", "2", "1", "10000", "60000"))
                 .containsExactly(1L, 0L);
-        assertThat(store.execute("leaky-bucket", "alice", "2", "1", "10000", "60000"))
+        assertThat(store.executeLongs("leaky-bucket", "alice", "2", "1", "10000", "60000"))
                 .containsExactly(0L, 0L);
 
         assertThat(raw.type("rl:sliding-window-log:alice")).isEqualTo(DataType.ZSET);
         assertThat(raw.type("rl:leaky-bucket:alice")).isEqualTo(DataType.HASH);
+    }
+
+    @Test
+    void executesLuaScriptReturningMixedLongAndStringValues() {
+        String mixedScript = """
+                if ARGV[1] == 'allow' then
+                  return {1, 'ALLOWED', 42}
+                end
+                return {0, 'THROTTLED', 0}
+                """;
+        store.registerScript("policy-check", mixedScript);
+
+        assertThat(store.execute("policy-check", "alice", "allow"))
+                .containsExactly(1L, "ALLOWED", 42L);
+        assertThat(store.execute("policy-check", "alice", "deny"))
+                .containsExactly(0L, "THROTTLED", 0L);
+        assertThatThrownBy(() -> store.executeLongs("policy-check", "alice", "allow"))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -225,9 +245,9 @@ class RedisStateStoreTest {
                 "dual-counter",
                 new ByteArrayResource(dualKeyScript.getBytes(StandardCharsets.UTF_8)));
 
-        assertThat(store.execute("dual-counter", List.of("alice:curr", "alice:prev")))
+        assertThat(store.executeLongs("dual-counter", List.of("alice:curr", "alice:prev")))
                 .containsExactly(1L, 1L);
-        assertThat(store.execute("dual-counter", List.of("alice:curr", "alice:prev")))
+        assertThat(store.executeLongs("dual-counter", List.of("alice:curr", "alice:prev")))
                 .containsExactly(2L, 2L);
         assertThat(store.unregisterScript("dual-counter")).isTrue();
         assertThat(store.hasScript("dual-counter")).isFalse();

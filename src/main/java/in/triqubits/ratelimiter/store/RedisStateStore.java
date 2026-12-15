@@ -31,8 +31,8 @@ public class RedisStateStore {
         }
     }
 
-    public void registerScript(String algorithm, String luaScript) {
-        String normalizedAlgorithm = validateAlgorithm(algorithm);
+    public void registerScript(String algorithmName, String luaScript) {
+        String normalizedAlgorithm = validateAlgorithm(algorithmName);
         Objects.requireNonNull(luaScript, "luaScript must not be null");
         if (luaScript.isBlank()) {
             throw new IllegalArgumentException("luaScript must not be blank");
@@ -40,8 +40,8 @@ public class RedisStateStore {
         algorithmScripts.put(normalizedAlgorithm, createListScript(luaScript));
     }
 
-    public void registerScript(String algorithm, Resource scriptResource) {
-        String normalizedAlgorithm = validateAlgorithm(algorithm);
+    public void registerScript(String algorithmName, Resource scriptResource) {
+        String normalizedAlgorithm = validateAlgorithm(algorithmName);
         Objects.requireNonNull(scriptResource, "scriptResource must not be null");
         if (!scriptResource.exists()) {
             throw new IllegalArgumentException("Script resource does not exist: " + scriptResource);
@@ -54,26 +54,26 @@ public class RedisStateStore {
         }
     }
 
-    public boolean hasScript(String algorithm) {
-        return algorithm != null && !algorithm.isBlank() && algorithmScripts.containsKey(algorithm.trim());
+    public boolean hasScript(String algorithmName) {
+        return algorithmName != null && !algorithmName.isBlank() && algorithmScripts.containsKey(algorithmName.trim());
     }
 
-    public boolean unregisterScript(String algorithm) {
-        if (algorithm == null || algorithm.isBlank()) {
+    public boolean unregisterScript(String algorithmName) {
+        if (algorithmName == null || algorithmName.isBlank()) {
             return false;
         }
-        return algorithmScripts.remove(algorithm.trim()) != null;
+        return algorithmScripts.remove(algorithmName.trim()) != null;
     }
 
-    public List<Object> execute(String algorithm, String key, String... args) {
-        return execute(algorithm, List.of(Objects.requireNonNull(key, "key must not be null")), args);
+    public List<Object> execute(String algorithmName, String key, String... args) {
+        return execute(algorithmName, List.of(Objects.requireNonNull(key, "key must not be null")), args);
     }
 
-    public List<Object> execute(String algorithm, List<String> keys, String... args) {
-        String normalizedAlgorithm = validateAlgorithm(algorithm);
+    public List<Object> execute(String algorithmName, List<String> keys, String... args) {
+        String normalizedAlgorithm = validateAlgorithm(algorithmName);
         RedisScript<List> redisScript = algorithmScripts.get(normalizedAlgorithm);
         if (redisScript == null) {
-            throw new IllegalArgumentException("No Lua script registered for algorithm: " + normalizedAlgorithm);
+            throw new IllegalArgumentException("No Lua script registered for algorithm name: " + normalizedAlgorithm);
         }
 
         List<String> targetKeys = prefixKeys(normalizedAlgorithm, keys);
@@ -103,12 +103,12 @@ public class RedisStateStore {
         return result;
     }
 
-    public List<Long> executeLongs(String algorithm, String key, String... args) {
-        return toLongList(execute(algorithm, key, args));
+    public List<Long> executeLongs(String algorithmName, String key, String... args) {
+        return toLongList(execute(algorithmName, key, args));
     }
 
-    public List<Long> executeLongs(String algorithm, List<String> keys, String... args) {
-        return toLongList(execute(algorithm, keys, args));
+    public List<Long> executeLongs(String algorithmName, List<String> keys, String... args) {
+        return toLongList(execute(algorithmName, keys, args));
     }
 
     private static List<Long> toLongList(List<Object> values) {
@@ -127,15 +127,15 @@ public class RedisStateStore {
         return new DefaultRedisScript<>(scriptText, List.class);
     }
 
-    private String validateAlgorithm(String algorithm) {
-        Objects.requireNonNull(algorithm, "algorithm must not be null");
-        if (algorithm.isBlank()) {
-            throw new IllegalArgumentException("algorithm must not be blank");
+    private String validateAlgorithm(String algorithmName) {
+        Objects.requireNonNull(algorithmName, "algorithm name must not be null");
+        if (algorithmName.isBlank()) {
+            throw new IllegalArgumentException("algorithm name must not be blank");
         }
-        return algorithm.trim();
+        return algorithmName.trim();
     }
 
-    private List<String> prefixKeys(String algorithm, List<String> keys) {
+    private List<String> prefixKeys(String algorithmName, List<String> keys) {
         Objects.requireNonNull(keys, "keys must not be null");
         if (keys.isEmpty()) {
             throw new IllegalArgumentException("keys must not be empty");
@@ -146,7 +146,7 @@ public class RedisStateStore {
             if (key.isBlank()) {
                 throw new IllegalArgumentException("key must not be blank");
             }
-            result.add(keyPrefix + ":" + algorithm + ":" + key);
+            result.add(keyPrefix + ":" + algorithmName + ":" + key);
         }
         return result;
     }

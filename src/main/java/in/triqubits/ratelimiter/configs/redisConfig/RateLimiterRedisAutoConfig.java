@@ -1,5 +1,7 @@
 package in.triqubits.ratelimiter.configs.redisConfig;
 
+import in.triqubits.ratelimiter.algorithm.TokenBucketRateLimiter;
+import in.triqubits.ratelimiter.algorithm.TokenBucketSettings;
 import in.triqubits.ratelimiter.configs.RateLimiterAutoConfig;
 import in.triqubits.ratelimiter.store.RedisStateStore;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -19,7 +21,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
         })
 @ConditionalOnClass(StringRedisTemplate.class)
 @ConditionalOnProperty(prefix = "ratelimiter.redis", name = "enabled", havingValue = "true")
-@EnableConfigurationProperties(RateLimiterRedisProperties.class)
+@EnableConfigurationProperties({RateLimiterRedisProperties.class, TokenBucketProperties.class})
 public class RateLimiterRedisAutoConfig {
 
     @Bean
@@ -28,6 +30,29 @@ public class RateLimiterRedisAutoConfig {
     public RedisStateStore redisStateStore(
             StringRedisTemplate redisTemplate,
             RateLimiterRedisProperties properties) {
-        return new RedisStateStore(redisTemplate, properties.getKeyPrefix());
+        RedisStateStore store = new RedisStateStore(redisTemplate, properties.getKeyPrefix());
+        if (!store.algorithms().contains(properties.getAlgorithm())) {
+            throw new IllegalStateException("Unknown rate limit algorithm '" + properties.getAlgorithm()
+                    + "' set in ratelimiter.redis.algorithm. Available: " + store.algorithms());
+        }
+        return store;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public TokenBucketSettings tokenBucketSettings(TokenBucketProperties properties) {
+        return new TokenBucketSettings(
+                properties.capacity(),
+                properties.refillTokensPerSecond(),
+                properties.cost());
+    }
+
+    @Bean
+    @ConditionalOnBean(RedisStateStore.class)
+    @ConditionalOnMissingBean
+    public TokenBucketRateLimiter tokenBucketRateLimiter(
+            RedisStateStore store,
+            TokenBucketSettings settings) {
+        return new TokenBucketRateLimiter(store, settings);
     }
 }

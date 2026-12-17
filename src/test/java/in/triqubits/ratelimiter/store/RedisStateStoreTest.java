@@ -5,7 +5,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -14,9 +15,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.DockerImageName;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
@@ -67,32 +65,54 @@ class RedisStateStoreTest {
     }
 
     @Test
-    void readsAndChecksKeys() {
-        raw.opsForValue().set("rl:nachiket", "3");
-        raw.opsForValue().set("rl:aayushi", "7");
-
-        assertThat(store.exists("nachiket")).isTrue();
-        assertThat(store.exists("missing")).isFalse();
-        assertThat(store.get("nachiket")).isEqualTo("3");
-        assertThat(store.multiGet(List.of("nachiket", "missing", "aayushi")))
-                .containsExactly("3", null, "7");
+    void offersOnlyTheBuiltInAlgorithms() {
+        assertThat(store.algorithms()).containsExactly("token-bucket");
     }
 
     @Test
-    void executesLuaScriptFromFile(@TempDir Path tempDir) throws IOException {
-        Path scriptFile = tempDir.resolve("incr.lua");
-        Files.writeString(scriptFile, "return {redis.call('INCR', KEYS[1]), ARGV[1]}");
+    void tokenBucketRunsAndStoresStateUnderAlgorithmNamespace() {
+        // capacity 5, refill 1 token/sec, cost 1, now 0
+        List<Object> result = store.execute("token-bucket", "nachiket", "5", "1", "1", "0");
 
-        assertThat(store.execute(scriptFile, List.of("nachiket"), "OK")).containsExactly(1L, "OK");
-        assertThat(store.execute(scriptFile.toString(), List.of("nachiket"), "OK")).containsExactly(2L, "OK");
-        assertThat(store.get("nachiket")).isEqualTo("2");
+        assertThat(result).containsExactly(1L, 0L, 4L, 0L, 1000L);
+        assertThat(raw.hasKey("rl:token-bucket:nachiket")).isTrue();
+        assertThat(raw.hasKey("rl:nachiket")).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "0|1|1|0|capacity must be a whole number >= 1, got 0",
+            "2.5|1|1|0|capacity must be a whole number >= 1, got 2.5",
+            "abc|1|1|0|capacity must be a whole number >= 1, got abc",
+            "5|0|1|0|refill rate must be a finite number > 0, got 0",
+            "5|-1|1|0|refill rate must be a finite number > 0, got -1",
+            "5|1e999|1|0|refill rate must be a finite number > 0, got 1e999",
+            "5|1|0|0|cost must be a whole number >= 1, got 0",
+            "5|1|1.5|0|cost must be a whole number >= 1, got 1.5",
+            "5|1|1|-1|now must be a whole number of milliseconds >= 0, got -1",
+            "5|1|1|1.5|now must be a whole number of milliseconds >= 0, got 1.5"
+    })
+    void rejectsBadArgumentsWithAClearMessageAndWritesNothing(
+            String capacity, String refill, String cost, String now, String expectedMessage) {
+        assertThatThrownBy(() -> store.execute("token-bucket", "nachiket", capacity, refill, cost, now))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("token-bucket: " + expectedMessage);
+        assertThat(raw.hasKey("rl:token-bucket:nachiket")).isFalse();
     }
 
     @Test
-    void rejectsMissingFileOrBlankKey() {
-        assertThatThrownBy(() -> store.get(" ")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> store.execute("nonexistent-script.lua", List.of("nachiket")))
+    void rejectsWrongArgumentCount() {
+        assertThatThrownBy(() -> store.execute("token-bucket", "nachiket", "5", "1", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("token-bucket: expected 4 arguments, got 3");
+    }
+
+    @Test
+    void rejectsUnknownAlgorithmAndBlankKey() {
+        assertThatThrownBy(() -> store.execute("leaky-bucket", "nachiket", "5", "1", "1", "0"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("leaky-bucket");
+        assertThatThrownBy(() -> store.execute("token-bucket", " ", "5", "1", "1", "0"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }
-
